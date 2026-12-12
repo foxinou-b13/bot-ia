@@ -317,6 +317,35 @@ async function demarrage() {
     return; // le serveur /health reste actif pour afficher l'état
   }
 
+  // Test de diagnostic : l'API REST Discord est-elle joignable ?
+  try {
+    const r = await Promise.race([
+      fetch('https://discord.com/api/v10/gateway/bot', {
+        headers: { Authorization: `Bot ${config.token}` },
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 10s')), 10000)),
+    ]);
+    console.log(`🔎 Test REST fetch /gateway/bot : HTTP ${r.status}`);
+    try { await r.text(); } catch { /* rien */ }
+  } catch (e) {
+    console.warn('⚠️ Test REST fetch /gateway/bot :', e.message);
+  }
+
+  // Même test via undici (ce que discord.js utilise en interne)
+  try {
+    const { request } = require('undici');
+    const r = await Promise.race([
+      request('https://discord.com/api/v10/gateway/bot', {
+        headers: { authorization: `Bot ${config.token}` },
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 10s')), 10000)),
+    ]);
+    console.log(`🔎 Test REST undici /gateway/bot : HTTP ${r.statusCode}`);
+    try { await r.body.text(); } catch { /* rien */ }
+  } catch (e) {
+    console.warn('⚠️ Test REST undici /gateway/bot :', e.message);
+  }
+
   // Test de diagnostic : le gateway Discord est-il joignable en websocket ?
   try {
     const WS = require('ws');
