@@ -76,7 +76,7 @@ module.exports = {
         });
         return interaction.editReply({
           embeds: [panneaux.attention('🛡️ Réponse retenue', "Le modèle a produit quelque chose que je ne peux pas publier ici. Reformule ta question et je retente.")],
-        }).catch(() => null);
+        });
       }
       texte = propre;
 
@@ -90,7 +90,12 @@ module.exports = {
         .setColor(panneaux.COULEUR)
         .setDescription(morceaux[0])
         .setTimestamp();
-      await interaction.editReply({ embeds: [carte] }).catch(() => null);
+      try {
+        await interaction.editReply({ embeds: [carte] });
+      } catch (e) {
+        console.error('⚠️ /ask editReply:', e?.message || e);
+        try { await interaction.followUp({ embeds: [carte] }); } catch { /* rien */ }
+      }
       for (const suite of morceaux.slice(1)) {
         await interaction.followUp({
           embeds: [new EmbedBuilder().setColor(panneaux.COULEUR).setDescription(suite)],
@@ -102,12 +107,12 @@ module.exports = {
         console.error('⚠️ IA indisponible :', JSON.stringify(erreur.details));
         return interaction.editReply({
           embeds: [panneaux.attention('🤖 Je ne peux pas répondre maintenant', ia.PHRASE_ECHEC)],
-        }).catch(() => null);
+        });
       }
       console.error('⚠️ Erreur inattendue IA :', erreur.message);
       return interaction.editReply({
         embeds: [panneaux.erreur('❌ Petite panne', 'Quelque chose s\'est mal passé de mon côté. Réessaie dans un instant.')],
-      }).catch(() => null);
+      });
     }
   },
 };

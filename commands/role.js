@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 const perms = require('../utils/permissions');
 const panneaux = require('../utils/panneaux');
 const { journaliser } = require('../utils/journal');
@@ -29,6 +29,10 @@ module.exports = {
     const role = interaction.options.getRole('role');
 
     if (!cible) return panneaux.oups(interaction, '🔍 Membre introuvable', "Cette personne n'est pas sur le serveur.");
+
+    if (typeof interaction.deferReply === 'function') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => null);
+    }
 
     // Sécurités : rôle du bot, rôle @everyone, hiérarchie.
     const moi = interaction.guild.members.me;

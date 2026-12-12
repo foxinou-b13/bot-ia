@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 const perms = require('../utils/permissions');
 const panneaux = require('../utils/panneaux');
 const { journaliser } = require('../utils/journal');
@@ -13,6 +13,10 @@ module.exports = {
   async executer(interaction) {
     const refus = perms.verifier(interaction, PermissionsBitField.Flags.ManageChannels);
     if (refus) return panneaux.oups(interaction, '🚫 Action impossible', refus);
+
+    if (typeof interaction.deferReply === 'function') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => null);
+    }
 
     try {
       const everyone = interaction.guild.roles.everyone;

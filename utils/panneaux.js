@@ -25,10 +25,25 @@ const erreur = (titre, description) => base(titre, description, COULEUR_ERREUR);
 async function repondre(interaction, embed, options = {}) {
   const paquet = { embeds: [embed] };
   if (options.ephemere !== false) paquet.flags = MessageFlags.Ephemeral;
-  if (interaction.deferred || interaction.replied) {
-    return interaction.followUp(paquet).catch(() => null);
+  try {
+    if (interaction.deferred && !interaction.replied) {
+      // On édite le "réfléchit..." si la commande avait différé.
+      const editPaquet = { embeds: [embed] };
+      return await interaction.editReply(editPaquet);
+    }
+    if (interaction.replied) {
+      return await interaction.followUp(paquet);
+    }
+    return await interaction.reply(paquet);
+  } catch (erreur) {
+    console.error('⚠️ Réponse interaction impossible :', erreur?.message || erreur);
+    // Dernier recours : tenter un follow-up (marche parfois quand reply/edit a raté).
+    try {
+      return await interaction.followUp(paquet);
+    } catch {
+      return null;
+    }
   }
-  return interaction.reply(paquet).catch(() => null);
 }
 
 const ok = (interaction, titre, description, options) =>

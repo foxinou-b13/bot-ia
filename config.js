@@ -54,7 +54,7 @@ const config = {
 
   // ─── hébergement ───
   port: nombre(process.env.PORT, 3000),
-  version: '1.9.0',
+  version: '1.9.1',
   debut: Date.now(),
 };
 

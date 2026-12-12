@@ -50,6 +50,10 @@ module.exports = {
         'Maxi 8 Mo. Envoie-la d’abord dans un salon (Discord la compresse), puis reprends-la depuis ton historique.');
     }
 
+    if (typeof interaction.deferReply === 'function') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => null);
+    }
+
     // ── téléchargement + décodage : on valide MAINTENANT, pas à la prochaine arrivée ──
     let tampon;
     try {
@@ -93,12 +97,12 @@ module.exports = {
       paquet = {
         embeds: [carte],
         files: [new AttachmentBuilder(png, { name: 'apercu-bienvenue.png' })],
-        flags: MessageFlags.Ephemeral,
       };
     } catch {
       // l'enregistrement est fait ; l'aperçu seul peut rater, on le dit simplement
-      paquet = { content: '✅ Fond enregistré. (Impossible de générer l’aperçu ici, mais les cartes l’utiliseront.)', flags: MessageFlags.Ephemeral };
+      paquet = { content: '✅ Fond enregistré. (Impossible de générer l’aperçu ici, mais les cartes l’utiliseront.)' };
     }
-    return interaction.reply(paquet).catch(() => null);
+    if (interaction.deferred) return interaction.editReply(paquet).catch(() => null);
+    return interaction.reply({ ...paquet, flags: MessageFlags.Ephemeral }).catch(() => null);
   },
 };
