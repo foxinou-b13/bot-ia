@@ -76,7 +76,20 @@ module.exports = {
         try {
           await interaction.deferReply({ flags: MessageFlags.Ephemeral });
           console.warn(`⚠️ /${interaction.commandName} : defer automatique (commande lente)`);
-        } catch { /* la commande a peut-être répondu entre-temps */ }
+        } catch {
+          // Fallback brut (évite la file REST discord.js si elle est bloquée/rate-limitée)
+          try {
+            const resp = await fetch(`https://discord.com/api/v10/interactions/${interaction.id}/${interaction.token}/callback`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 5, data: { flags: 64 } }),
+            });
+            if (resp.ok || resp.status === 204) {
+              interaction.deferred = true;
+              console.warn(`⚠️ /${interaction.commandName} : defer automatique (fallback brut)`);
+            }
+          } catch { /* la commande a peut-être répondu entre-temps */ }
+        }
       }
     }, 2000);
 
@@ -97,14 +110,30 @@ module.exports = {
           embeds: [panneaux.erreur('❌ Pas de réponse', "La commande s'est terminée sans réponse. Réessaie.")],
           flags: MessageFlags.Ephemeral,
         });
-      } catch { /* rien */ }
+      } catch {
+        try {
+          await fetch(`https://discord.com/api/v10/interactions/${interaction.id}/${interaction.token}/callback`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 4, data: { content: "❌ La commande s'est terminée sans réponse. Réessaie.", flags: 64 } }),
+          });
+        } catch { /* rien */ }
+      }
     } else if (interaction.deferred && !interaction.replied) {
       // Le defer a eu lieu (auto ou manuel) mais personne n'a finalisé la réponse.
       try {
         await interaction.editReply({
           embeds: [panneaux.erreur('❌ Pas de réponse', "La commande n'a pas pu envoyer sa réponse. Réessaie.")],
         });
-      } catch { /* rien */ }
+      } catch {
+        try {
+          await fetch(`https://discord.com/api/v10/webhooks/${interaction.applicationId}/${interaction.token}/messages/@original`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: "❌ La commande n'a pas pu envoyer sa réponse. Réessaie.", embeds: [] }),
+          });
+        } catch { /* rien */ }
+      }
     }
   },
 };

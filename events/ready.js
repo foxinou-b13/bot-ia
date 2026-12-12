@@ -26,9 +26,14 @@ module.exports = {
       console.warn('⚠️ Aucune clé IA : /ask répondra par un message d\'indisponibilité.');
     }
     // On enregistre les commandes à chaque démarrage : plus rien à faire à la main.
+    // Timeout pour ne jamais bloquer le bot si l'API REST est lente/rate-limitée.
     try {
-      const envoi = await enregistrerCommandes(client);
+      const envoi = await Promise.race([
+        enregistrerCommandes(client),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 15s')), 15000)),
+      ]);
       if (envoi.ok) console.log(`   Commandes à jour (${envoi.nombre}).`);
+      else console.warn('⚠️ Commandes non enregistrées :', envoi.raison || 'raison inconnue');
     } catch (erreur) {
       console.warn('⚠️ Commandes non enregistrées :', erreur.message);
     }
