@@ -45,9 +45,62 @@ let derniereDeconnexion = Date.now();
 let serveurHttp = null;
 const demarre = Date.now();
 
+// Contournement : sur certains hébergeurs (IP partagée), /gateway/bot peut répondre 429.
+// @discordjs/rest peut alors attendre le retry_after en interne → le login "pend" très longtemps.
+// On borne l'attente et on retombe sur les valeurs connues (gateway URL stable, 1 shard).
+try {
+  const { WebSocketManager: DjsWSManager } = require('@discordjs/ws');
+  const originalFetchGatewayInformation = DjsWSManager.prototype.fetchGatewayInformation;
+  DjsWSManager.prototype.fetchGatewayInformation = async function patchedFetchGatewayInformation(force = false) {
+    // Comportement cache identique à l'original.
+    if (this.gatewayInformation) {
+      if (this.gatewayInformation.expiresAt <= Date.now()) {
+        this.gatewayInformation = null;
+      } else if (!force) {
+        return this.gatewayInformation.data;
+      }
+    }
+    try {
+      const result = await Promise.race([
+        originalFetchGatewayInformation.call(this, force),
+        new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('gateway/bot timeout (rate limit probable)'), { status: 429 })), 8000)),
+      ]);
+      return result;
+    } catch (error) {
+      const status = error?.status ?? error?.statusCode ?? error?.cause?.status;
+      const message = String(error?.message || '');
+      const limite = status === 429 || /429|rate.?limit|too many|timeout/i.test(message);
+      if (limite || status >= 500 || /ECONN|ENOTFOUND|fetch failed/i.test(message)) {
+        console.warn(`⚠️ /gateway/bot indisponible (${status || message.slice(0, 120)}) — fallback gateway par défaut.`);
+        const data = {
+          url: 'wss://gateway.discord.gg',
+          shards: 1,
+          session_start_limit: {
+            total: 1000,
+            remaining: 999,
+            reset_after: 60000,
+            max_concurrency: 1,
+          },
+        };
+        // Cache court pour réessayer l'API plus tard (quand le 429 est levé).
+        this.gatewayInformation = { data, expiresAt: Date.now() + 10 * 60 * 1000 };
+        return data;
+      }
+      throw error;
+    }
+  };
+} catch (e) {
+  console.warn('⚠️ Patch gateway non appliqué :', e.message);
+}
+
 /** Crée un client complet, avec ses commandes et ses événements. */
 function creerClient(intents) {
-  const nouveau = new Client({ intents, partials: [Partials.Channel] });
+  const nouveau = new Client({
+    intents,
+    partials: [Partials.Channel],
+    shards: [0],
+    shardCount: 1,
+  });
   nouveau.commands = new Collection();
 
   const { commandes, problemes } = chargerCommandes();
@@ -317,34 +370,6 @@ async function demarrage() {
     return; // le serveur /health reste actif pour afficher l'état
   }
 
-  // Test de diagnostic : l'API REST Discord est-elle joignable ?
-  try {
-    const r = await Promise.race([
-      fetch('https://discord.com/api/v10/gateway/bot', {
-        headers: { Authorization: `Bot ${config.token}` },
-      }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 10s')), 10000)),
-    ]);
-    console.log(`🔎 Test REST fetch /gateway/bot : HTTP ${r.status}`);
-    try { await r.text(); } catch { /* rien */ }
-  } catch (e) {
-    console.warn('⚠️ Test REST fetch /gateway/bot :', e.message);
-  }
-
-  // Même test via undici (ce que discord.js utilise en interne)
-  try {
-    const { request } = require('undici');
-    const r = await Promise.race([
-      request('https://discord.com/api/v10/gateway/bot', {
-        headers: { authorization: `Bot ${config.token}` },
-      }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout 10s')), 10000)),
-    ]);
-    console.log(`🔎 Test REST undici /gateway/bot : HTTP ${r.statusCode}`);
-    try { await r.body.text(); } catch { /* rien */ }
-  } catch (e) {
-    console.warn('⚠️ Test REST undici /gateway/bot :', e.message);
-  }
 
   // Test de diagnostic : le gateway Discord est-il joignable en websocket ?
   try {
