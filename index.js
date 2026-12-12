@@ -140,7 +140,8 @@ function creerClient(intents) {
   // Debug connexion : utile pour diagnostiquer un login qui traîne (Render logs).
   // On filtre pour ne pas noyer les logs ; le token est déjà censuré par discord.js.
   nouveau.on('debug', (message) => {
-    if (/\[WS|gateway|heartbeat|identify|session|429|token|hello|ready/i.test(message)) {
+    if (/heartbeat/i.test(message)) return; // trop bruyant en régime normal
+    if (/\[WS|gateway|identify|session|429|token|hello|ready|shard/i.test(message)) {
       console.log('🔎', message.slice(0, 500));
     }
   });
@@ -370,37 +371,6 @@ async function demarrage() {
     return; // le serveur /health reste actif pour afficher l'état
   }
 
-
-  // Test de diagnostic : le gateway Discord est-il joignable en websocket ?
-  try {
-    const WS = require('ws');
-    await new Promise((resolve) => {
-      const ws = new WS('wss://gateway.discord.gg/?v=10&encoding=json');
-      const t = setTimeout(() => {
-        console.warn('⚠️ Test gateway WS : pas de réponse en 10 s (réseau/firewall ?)');
-        try { ws.terminate(); } catch { /* rien */ }
-        resolve();
-      }, 10000);
-      ws.on('message', (d) => {
-        clearTimeout(t);
-        try {
-          const msg = JSON.parse(String(d));
-          console.log(`🔎 Test gateway WS : OK (op=${msg.op}, hello reçu).`);
-        } catch {
-          console.log('🔎 Test gateway WS : OK (message reçu).');
-        }
-        try { ws.close(); } catch { /* rien */ }
-        resolve();
-      });
-      ws.on('error', (e) => {
-        clearTimeout(t);
-        console.warn('⚠️ Test gateway WS : erreur', e.message);
-        resolve();
-      });
-    });
-  } catch (e) {
-    console.warn('⚠️ Test gateway WS impossible :', e.message);
-  }
 
   await connecter();
 }
