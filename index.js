@@ -68,7 +68,10 @@ function creerClient(intents) {
   }
 
   // Suivi des déconnexions pour le watchdog et /health.
-  nouveau.on('shardDisconnect', () => { derniereDeconnexion = Date.now(); });
+  nouveau.on('shardDisconnect', (event, shardId) => {
+    derniereDeconnexion = Date.now();
+    console.warn(`⚠️ Shard ${shardId} déconnectée (code ${event?.code ?? '?'}).`);
+  });
   nouveau.on('shardReconnecting', () => {
     // On repousse le timer : discord.js tente activement de revenir.
     derniereDeconnexion = Date.now();
@@ -80,6 +83,15 @@ function creerClient(intents) {
     console.error('❌ Session Discord invalidée — redémarrage.');
     process.exit(1);
   });
+
+  // Debug connexion : utile pour diagnostiquer un login qui traîne (Render logs).
+  // On filtre pour ne pas noyer les logs ; le token est déjà censuré par discord.js.
+  nouveau.on('debug', (message) => {
+    if (/\[WS|gateway|heartbeat|identify|session|429|token|hello|ready/i.test(message)) {
+      console.log('🔎', message.slice(0, 500));
+    }
+  });
+  nouveau.on('warn', (message) => console.warn('⚠️ Discord:', message));
 
   return nouveau;
 }
@@ -303,6 +315,37 @@ async function demarrage() {
     console.error('❌ DISCORD_TOKEN manquant : le bot ne peut pas se connecter.');
     console.error('   Ajoute la variable DISCORD_TOKEN dans Render (Environment), puis redémarre.');
     return; // le serveur /health reste actif pour afficher l'état
+  }
+
+  // Test de diagnostic : le gateway Discord est-il joignable en websocket ?
+  try {
+    const WS = require('ws');
+    await new Promise((resolve) => {
+      const ws = new WS('wss://gateway.discord.gg/?v=10&encoding=json');
+      const t = setTimeout(() => {
+        console.warn('⚠️ Test gateway WS : pas de réponse en 10 s (réseau/firewall ?)');
+        try { ws.terminate(); } catch { /* rien */ }
+        resolve();
+      }, 10000);
+      ws.on('message', (d) => {
+        clearTimeout(t);
+        try {
+          const msg = JSON.parse(String(d));
+          console.log(`🔎 Test gateway WS : OK (op=${msg.op}, hello reçu).`);
+        } catch {
+          console.log('🔎 Test gateway WS : OK (message reçu).');
+        }
+        try { ws.close(); } catch { /* rien */ }
+        resolve();
+      });
+      ws.on('error', (e) => {
+        clearTimeout(t);
+        console.warn('⚠️ Test gateway WS : erreur', e.message);
+        resolve();
+      });
+    });
+  } catch (e) {
+    console.warn('⚠️ Test gateway WS impossible :', e.message);
   }
 
   await connecter();
