@@ -10,7 +10,6 @@ const http = require('http');
 const { Client, Collection, GatewayIntentBits, Partials } = require('discord.js');
 const { config, verifierConfig, fournisseursIA } = require('./config');
 const { chargerCommandes } = require('./utils/commandes');
-const { DOSSIER } = require('./utils/stockage');
 const persistance = require('./utils/persistance');
 
 // ─────────────────────────── 1. le bot ───────────────────────────
@@ -39,6 +38,13 @@ const EVENEMENTS = [
   require('./events/messageUpdate'),
 ];
 
+let intentsActuels = INTENTS_COMPLET;
+let client = null;
+let derniereConnexion = 0;          // horodatage de la dernière connexion Discord réussie
+let derniereDeconnexion = Date.now();
+let serveurHttp = null;
+const demarre = Date.now();
+
 /** Crée un client complet, avec ses commandes et ses événements. */
 function creerClient(intents) {
   const nouveau = new Client({ intents, partials: [Partials.Channel] });
@@ -61,20 +67,45 @@ function creerClient(intents) {
     else nouveau.on(evenement.nom, gestion);
   }
 
+  // Suivi des déconnexions pour le watchdog et /health.
+  nouveau.on('shardDisconnect', () => { derniereDeconnexion = Date.now(); });
+  nouveau.on('shardReconnecting', () => {
+    // On repousse le timer : discord.js tente activement de revenir.
+    derniereDeconnexion = Date.now();
+    console.log('🔄 Reconnexion à Discord en cours…');
+  });
+  nouveau.on('shardResume', () => { derniereConnexion = Date.now(); console.log('✅ Reconnecté à Discord.'); });
+  nouveau.on('shardReady', () => { derniereConnexion = Date.now(); });
+  nouveau.on('invalidated', () => {
+    console.error('❌ Session Discord invalidée — redémarrage.');
+    process.exit(1);
+  });
+
   return nouveau;
 }
 
-let client = creerClient(INTENTS_COMPLET);
+function remplacerClient(nouveauxIntents) {
+  intentsActuels = nouveauxIntents;
+  if (client) {
+    try { client.removeAllListeners(); } catch { /* rien */ }
+    try { client.destroy(); } catch { /* rien */ }
+  }
+  client = creerClient(intentsActuels);
+  return client;
+}
+
+client = creerClient(intentsActuels);
 
 // ─────────────────────────── 2. santé (Render / UptimeRobot) ───────────────────────────
-const demarre = Date.now();
 
 function etatJson() {
+  const connecte = Boolean(client && client.isReady && client.isReady());
   return {
     statut: 'ok',
-    connecte: client.isReady ? client.isReady() : false,
-    serveurs: client.guilds?.cache?.size ?? 0,
-    ping: client.ws?.ping ?? null,
+    connecte,
+    deconnecteDepuisSecondes: connecte ? 0 : Math.floor((Date.now() - derniereDeconnexion) / 1000),
+    serveurs: client?.guilds?.cache?.size ?? 0,
+    ping: client?.ws?.ping ?? null,
     ia: fournisseursIA(),
     version: config.version,
     enLigneDepuisSecondes: Math.floor((Date.now() - demarre) / 1000),
@@ -83,25 +114,28 @@ function etatJson() {
 }
 
 function demarrerServeur() {
-  const { creerLimite } = require('./utils/garde-ip');
+  if (serveurHttp) return serveurHttp;
+  const { creerLimite, adresseIp } = require('./utils/garde-ip');
   const gardeTestIA = creerLimite({ max: 3, fenetreMs: 60 * 60 * 1000 });   // 3 tests/heure/IP
   const serveur = http.createServer((requete, reponse) => {
-    const url = (requete.url || '/').split('?')[0];
+    const urlBrute = requete.url || '/';
+    const url = urlBrute.split('?')[0];
+
     if (url === '/health' || url === '/') {
       const corps = JSON.stringify(etatJson());
       reponse.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       return reponse.end(corps);
     }
-    const { creerLimite, adresseIp } = require('./utils/garde-ip');
+
     if (url === '/test-ia') {
       // Teste les vraies clés IA depuis le serveur. Coûte de l'argent réel à CHAQUE
       // appel : réservé au propriétaire (JETON_SANTE), et sinon 3 tests/heure par IP.
-      const cleDemandee = new URL(url + (requete.url || '').slice(url.length), 'http://localhost').searchParams.get('jeton');
-      if (config.sante.jeton && cleDemandee !== config.sante.jeton) {
+      const jetonDemande = new URL(urlBrute, 'http://localhost').searchParams.get('jeton');
+      if (config.sante.jeton && jetonDemande !== config.sante.jeton) {
         reponse.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
         return reponse.end('Jeton requis : ajoute ?jeton=… (valeur de JETON_SANTE dans Render).');
       }
-      if (!config.sante.jeton && gardeTestIA(adresseIp(requete)).bloque) {
+      if (!config.sante.jeton && gardeTestIA.Etat(adresseIp(requete)).bloque) {
         reponse.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8' });
         return reponse.end('Trop de tests récemment (3/heure). Patiente un peu, ou renseigne JETON_SANTE dans Render.');
       }
@@ -118,14 +152,15 @@ function demarrerServeur() {
         });
       return;
     }
+
     if (url === '/diagnostic') {
-      if (config.sante.jeton && new URL(requete.url, 'http://localhost').searchParams.get('jeton') !== config.sante.jeton) {
+      if (config.sante.jeton && new URL(urlBrute, 'http://localhost').searchParams.get('jeton') !== config.sante.jeton) {
         reponse.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
         return reponse.end('Jeton requis (JETON_SANTE).');
       }
       const corps = JSON.stringify({
         ...etatJson(),
-        commandes: [...client.commands.keys()].sort(),
+        commandes: [...(client?.commands?.keys() || [])].sort(),
         memoireMo: Math.round(process.memoryUsage().rss / 1048576),
         node: process.version,
         commit: process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || 'inconnu',
@@ -134,25 +169,125 @@ function demarrerServeur() {
       reponse.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       return reponse.end(corps);
     }
+
     reponse.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return reponse.end('Introuvable');
   });
 
-  serveur.on('error', (erreur) => console.error('⚠️ Serveur web :', erreur.message));
+  serveur.on('error', (erreur) => {
+    console.error('⚠️ Serveur web :', erreur.message);
+    if (erreur.code === 'EADDRINUSE' || erreur.code === 'EACCES') process.exit(1);
+  });
   serveur.listen(config.port, '0.0.0.0', () => {
     console.log(`🌐 Santé du bot : http://0.0.0.0:${config.port}/health`);
   });
+  serveurHttp = serveur;
   return serveur;
 }
 
 // ─────────────────────────── 3. démarrage ───────────────────────────
+
+function attendre(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function estDisallowedIntents(erreur) {
+  return erreur?.code === 'DisallowedIntents' || /disallowed intents/i.test(erreur?.message || '');
+}
+
+async function tenterLogin() {
+  return Promise.race([
+    client.login(config.token),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('Connexion Discord trop lente (120 s)')), 120000)),
+  ]);
+}
+
+/** Connexion Discord avec reprise automatique. */
+async function connecter() {
+  let delai = 5000;
+  const maxDelai = 5 * 60 * 1000;
+  let tentative = 0;
+
+  // Le watchdog relance le processus si le bot reste coincé « déconnecté »
+  // trop longtemps (zombie web UP / Discord DOWN). Render le redémarre proprement.
+  setInterval(() => {
+    const connecte = Boolean(client && client.isReady && client.isReady());
+    if (connecte) return;
+    const secondes = Math.floor((Date.now() - derniereDeconnexion) / 1000);
+    if (secondes > 10 * 60) {
+      console.error(`⚠️ Bot déconnecté depuis ${secondes}s — redémarrage propre pour repartir à zéro.`);
+      process.exit(1);
+    }
+  }, 60 * 1000).unref();
+
+  for (;;) {
+    tentative += 1;
+    try {
+      await tenterLogin();
+      derniereConnexion = Date.now();
+      console.log('✅ Session Discord ouverte.');
+      return;
+    } catch (erreur) {
+      derniereDeconnexion = Date.now();
+
+      // Code 4014 : le portail Discord n'autorise pas encore les intents privilégiés.
+      if (estDisallowedIntents(erreur)) {
+        console.warn('⚠️ Le portail Discord refuse les intents privilégiés.');
+        console.warn('   → Developer Portal → Bot → active « Message Content Intent » et « Server Members Intent ».');
+        console.warn('   Je redémarre en mode dégradé : commandes OK, surveillance des messages en pause.');
+        try {
+          remplacerClient(INTENTS_MINIMAL);
+          await tenterLogin();
+          derniereConnexion = Date.now();
+          console.log('✅ Connecté en mode dégradé (commandes seulement).');
+          return;
+        } catch (seconde) {
+          console.error('❌ Connexion impossible même en mode dégradé :', seconde.message);
+          // on retombe sur la boucle de reprise normale
+        }
+      } else {
+        console.error('❌ Connexion impossible :', erreur.message);
+        console.error('   Vérifie que le token est bon et qu\'un seul bot utilise ce token.');
+      }
+
+      console.log(`⏳ Nouvelle tentative dans ${Math.round(delai / 1000)} s (tentative ${tentative}).`);
+      await attendre(delai);
+      delai = Math.min(delai * 2, maxDelai);
+
+      // Client propre pour la prochaine tentative (un login raté peut laisser un état bancal).
+      try {
+        remplacerClient(intentsActuels);
+      } catch (e) {
+        console.error('⚠️ Recréation du client impossible :', e.message);
+      }
+    }
+  }
+}
+
 async function demarrage() {
+  // Le serveur de santé démarre TOUT DE SUITE : Render voit le port ouvert
+  // même si la base ou Discord mettent du temps.
+  demarrerServeur();
+
+  const verification = verifierConfig();
+  if (!verification.ok) {
+    console.warn('⚠️ Configuration incomplète :');
+    for (const p of verification.problemes) console.warn('   ·', p);
+  }
+
   // Base de données externe (MongoDB Atlas gratuit) : les réglages survivent
   // aux redéploiements Render. Sans MONGODB_URI → mode fichier, comme avant.
+  // Timeout dur pour ne jamais bloquer le démarrage du bot.
   try {
-    const reliee = await persistance.initialiser();
+    const reliee = await Promise.race([
+      persistance.initialiser(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé (10 s)')), 10000)),
+    ]);
     if (reliee) {
-      const n = await persistance.restaurer();
+      const n = await Promise.race([
+        persistance.restaurer(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé (10 s)')), 10000)),
+      ]);
       console.log(`💾 Base de données reliée — ${n} fichier(s) restauré(s). Les réglages des serveurs sont durables.`);
     } else if (process.env.MONGODB_URI) {
       console.warn('⚠️ MONGODB_URI indiqué mais injoignable : je tourne en mode fichier local.');
@@ -160,49 +295,23 @@ async function demarrage() {
       console.log('💾 Mode fichier local (MONGODB_URI non défini : les réglages repartent à zéro à chaque redéploiement).');
     }
   } catch (erreur) {
-    console.error('⚠️ Persistance :', erreur.message);
+    try { persistance.basculerFichier(); } catch { /* rien */ }
+    console.error('⚠️ Persistance :', erreur.message, '— je continue en mode fichier local.');
   }
 
-  lancerBot();
+  if (!config.token) {
+    console.error('❌ DISCORD_TOKEN manquant : le bot ne peut pas se connecter.');
+    console.error('   Ajoute la variable DISCORD_TOKEN dans Render (Environment), puis redémarre.');
+    return; // le serveur /health reste actif pour afficher l'état
+  }
+
+  await connecter();
 }
 
-function lancerBot() {
-const verification = verifierConfig();
-if (!verification.ok) {
-  console.warn('⚠️ Configuration incomplète :');
-  for (const p of verification.problemes) console.warn('   ·', p);
-}
-
-if (!config.token) {
-  console.error('❌ DISCORD_TOKEN manquant : le bot ne peut pas se connecter.');
-  console.error('   Ajoute la variable DISCORD_TOKEN dans Render (Environment), puis redémarre.');
-} else {
-  demarrerServeur();
-  client.login(config.token).catch(async (erreur) => {
-    // Code 4014 : le portail Discord n'autorise pas encore les intents privilégiés.
-    if (erreur.code === 'DisallowedIntents' || /disallowed intents/i.test(erreur.message)) {
-      console.warn('⚠️ Le portail Discord refuse les intents privilégiés.');
-      console.warn('   → Developer Portal → Bot → active « Message Content Intent » et « Server Members Intent ».');
-      console.warn('   Je redémarre en mode dégradé : commandes OK, surveillance des messages en pause.');
-      try {
-        client.removeAllListeners();
-        client.destroy();
-        client = creerClient(INTENTS_MINIMAL);
-        await client.login(config.token);
-        console.log('✅ Connecté en mode dégradé (commandes seulement).');
-        return;
-      } catch (seconde) {
-        console.error('❌ Connexion impossible même en mode dégradé :', seconde.message);
-        return;
-      }
-    }
-    console.error('❌ Connexion impossible :', erreur.message);
-    console.error('   Vérifie que le token est bon et qu\'un seul bot utilise ce token.');
-  });
-}
-}
-
-demarrage();
+demarrage().catch((erreur) => {
+  console.error('⚠️ Démarrage :', erreur.message);
+  // On ne quitte pas brutalement : le serveur /health reste debout pour le diagnostic.
+});
 
 // Le bot ne doit jamais tomber à cause d'une promesse oubliée.
 process.on('unhandledRejection', (raison) => {
@@ -214,7 +323,7 @@ process.on('uncaughtException', (erreur) => {
 process.on('SIGTERM', async () => {
   console.log('👋 Arrêt demandé par Render, je me déconnecte proprement.');
   try { await persistance.terminer(); } catch { /* rien */ }
-  client.destroy();
+  try { if (client) client.destroy(); } catch { /* rien */ }
   process.exit(0);
 });
 

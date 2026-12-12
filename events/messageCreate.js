@@ -239,10 +239,6 @@ module.exports = {
         ],
       });
 
-      ia.memoriser(message.guild.id, message.channel.id, 'user', question,
-        message.member?.displayName || message.author.username);
-      ia.memoriser(message.guild.id, message.channel.id, 'assistant', texte);
-
       // ─── filtrage SORTANT ───
       const propre = securite.filtrerSortie(texte);
       if (propre === null) {
@@ -253,9 +249,17 @@ module.exports = {
           cible: `#${message.channel.name}`,
           raison: 'contenu hors limites',
         });
-        return null;
+        return message.reply({
+          embeds: [panneaux.attention('🛡️ Je ne peux pas répondre là-dessus',
+            "Je préfère m'arrêter là : la réponse n'était pas sûre. Pose la question autrement, ou demande-moi un sujet plus neutre.")],
+          allowedMentions: { repliedUser: false },
+        }).catch(() => null);
       }
       texte = propre;
+
+      ia.memoriser(message.guild.id, message.channel.id, 'user', question,
+        message.member?.displayName || message.author.username);
+      ia.memoriser(message.guild.id, message.channel.id, 'assistant', texte);
 
       const morceaux = ia.decouper(texte);
 

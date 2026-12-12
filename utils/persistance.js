@@ -38,15 +38,21 @@ async function initialiser(options = {}) {
   const uri = options.uri !== undefined ? options.uri : uriBase();
   if (!uri) return false;
   if (options.client) { injecterClient(options.client); return true; }
+  let nouveau = null;
   try {
     const { MongoClient } = require('mongodb');
-    const nouveau = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
+    nouveau = new MongoClient(uri, {
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+      socketTimeoutMS: 15000,
+    });
     await nouveau.connect();
     client = nouveau;
     fiabilite = 'mongo';
     return true;
   } catch (erreur) {
     console.error('⚠️ Base de données injoignable → mode fichier local :', erreur.message);
+    try { await nouveau?.close(); } catch { /* rien */ }
     client = null;
     fiabilite = 'fichier';
     return false;
@@ -85,7 +91,7 @@ function publier(nom, donnees) {
   if (fiabilite !== 'mongo') return false;
   fileAttente.set(nom, donnees);
   if (!minuteur) {
-    minuteur = setTimeout(() => { minuteur = null; viderFile(); }, 1200);
+    minuteur = setTimeout(() => { minuteur = null; void viderFile().catch(() => {}); }, 1200);
     if (minuteur.unref) minuteur.unref();     // n'empêche pas le processus de fermer
   }
   return true;
@@ -94,22 +100,25 @@ function publier(nom, donnees) {
 async function viderFile() {
   if (enCours || fileAttente.size === 0) return;
   const coll = collection();
-  if (!coll) return;
+  if (!coll) { enCours = false; return; }
   enCours = true;
-  const lots = [...fileAttente.entries()];
-  fileAttente.clear();
-  for (const [nom, donnees] of lots) {
-    try {
-      await coll.replaceOne({ _id: nom }, { _id: nom, contenu: donnees, maj: new Date() }, { upsert: true });
-    } catch (erreur) {
-      // on remet à la file : la prochaine écriture ou terminer() réessaiera.
-      if (!fileAttente.has(nom)) fileAttente.set(nom, donnees);
-      console.error(`⚠️ Sauvegarde « ${nom} » en échec (nouvel essai prévu) :`, erreur.message);
+  try {
+    const lots = [...fileAttente.entries()];
+    fileAttente.clear();
+    for (const [nom, donnees] of lots) {
+      try {
+        await coll.replaceOne({ _id: nom }, { _id: nom, contenu: donnees, maj: new Date() }, { upsert: true });
+      } catch (erreur) {
+        // on remet à la file : la prochaine écriture ou terminer() réessaiera.
+        if (!fileAttente.has(nom)) fileAttente.set(nom, donnees);
+        console.error(`⚠️ Sauvegarde « ${nom} » en échec (nouvel essai prévu) :`, erreur.message);
+      }
     }
+  } finally {
+    enCours = false;
   }
-  enCours = false;
   if (fileAttente.size && !minuteur) {
-    minuteur = setTimeout(() => { minuteur = null; viderFile(); }, 5000);
+    minuteur = setTimeout(() => { minuteur = null; void viderFile().catch(() => {}); }, 5000);
     if (minuteur.unref) minuteur.unref();
   }
 }
@@ -129,11 +138,16 @@ function vidFilePromise() {
   return new Promise((resolve) => {
     const verifier = () => {
       if (fileAttente.size === 0 && !enCours) return resolve();
-      return setTimeout(verifier, 100);
+      setTimeout(verifier, 100);
     };
-    viderFile();
+    void viderFile().catch(() => {});
     verifier();
   });
+}
+
+/** Bascule en mode fichier (utilisé si la base devient inutilisable après coup). */
+function basculerFichier() {
+  fiabilite = 'fichier';
 }
 
 function etat() {
@@ -141,7 +155,7 @@ function etat() {
 }
 
 module.exports = {
-  initialiser, restaurer, publier, terminer, etat,
+  initialiser, restaurer, publier, terminer, etat, basculerFichier,
   injecterClient,   // tests uniquement
   _fileAttente: fileAttente,
 };
